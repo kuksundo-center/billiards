@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>당구 시합 기록</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf2ee;color:#172e28;font:16px/1.55 system-ui,sans-serif}
+main{max-width:850px;padding:24px 16px 48px;margin:auto}
+header{position:relative;overflow:hidden;background:#123e33;color:#fff;border:6px solid #1a302a;border-radius:24px;padding:32px 26px}
+header::after{content:"";position:absolute;right:18px;bottom:18px;width:78px;height:78px;border-radius:50%;background:radial-gradient(circle at 32% 27%,#fff3bf,#eabf5c 54%,#987021);box-shadow:0 10px 18px #082820;pointer-events:none}
+header p,h1,h2{margin:0} header p{color:#c4ddd1}
+h1{font-size:clamp(25px,5vw,40px)}
+section{background:#fff;margin-top:18px;padding:22px;border-radius:18px;border:1px solid #d6e2da}
+h2{font-size:21px;margin-bottom:12px}
+label{display:grid;gap:5px;font-weight:700}
+input,select,button{font:inherit;border-radius:9px;padding:9px 12px;min-height:44px}
+input,select{border:1px solid #8ba397;background:#fff;color:inherit;min-width:0;width:100%}
+.date{max-width:240px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+button{background:#1c5948;color:#fff;border:0;font-weight:700;cursor:pointer}
+button.edit{background:#e7f1eb;color:#174d3c}
+#status{margin:8px 0 0;color:#9b341e}
+#status:empty{display:none}
+.card{background:#f0f5f1;border-radius:12px;padding:12px;overflow-wrap:anywhere}
+.card strong,.card span{display:block}
+.card .result-icon{display:inline-block;white-space:nowrap;font-size:1.12em}
+#matchResult{scroll-margin-top:16px}
+#matchResult:focus-visible{outline:2px solid #1c5948;outline-offset:3px}
+.rank{font-size:26px;font-weight:800}
+.adjust{color:#185d45;font-weight:800;margin-top:6px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{text-align:left;padding:9px 7px;border-bottom:1px solid #d6e2da}
+.scroll{overflow-x:auto}
+small,.muted{color:#4e655b}
+@media(max-width:430px){section{padding:15px}header::after{width:46px;height:46px} .card{padding:8px;font-size:14px}}
+</style>
+<script src="https://accounts.google.com/gsi/client" async></script>
+</head>
+<body>
+<main>
+<header><p>Kim · Cho · Lee</p><h1>당구 시합 기록</h1></header>
+<section>
+<h2>시합 결과 입력</h2>
+<form id="entry">
+<label class="date">시합 날짜 <input id="date" type="date" required></label>
+<div id="fields" class="grid"></div>
+<button id="save" type="submit">결과 저장</button>
+<button id="resetRanks" type="button" class="edit">이 날짜 순위 초기화</button>
+<p id="status" role="status"></p>
+</form>
+</section>
+<section id="matchResult" tabindex="-1" aria-labelledby="resultHeading">
+<h2 id="resultHeading">최종 시합 결과 <small id="resultDate"></small></h2>
+<p id="resultNotice" role="status" hidden></p>
+<div id="result"></div>
+<p class="muted">1등·3등 연속 횟수는 중간의 2등을 건너뛰어 계산합니다.</p>
+<div id="nextMatch" hidden></div>
+</section>
+<section>
+<h2>날짜별 기록 <small id="count"></small></h2>
+<div class="scroll" id="history"></div>
+<p class="muted">날짜마다 결과 1건을 저장합니다. Google 시트 연결 중에는 공유 기록을 표시합니다.</p>
+</section>
+<noscript><p>결과를 보려면 HTML 파일을 내려받아 Chrome 또는 Edge에서 열어 주세요.</p></noscript>
+<section>
+<h2>Google Drive에 저장</h2>
+<details id="googleSettings">
+<summary>Google 스프레드시트 연결 설정</summary>
+<label>OAuth 웹 클라이언트 ID <input id="googleClient" type="text" autocomplete="off"></label>
+<label>Google 스프레드시트 ID <input id="googleSheet" type="text" autocomplete="off"></label>
+<p>스프레드시트에 ‘경기기록’ 탭을 만들고 첫 줄에 시합 날짜, Kim, Cho, Lee를 입력하세요.</p>
+</details>
+<p><button id="googleConnect" type="button">Google 계정 연결</button>
+<button id="googleRefresh" type="button" disabled>공유 기록 새로고침</button>
+<button id="googleUpload" type="button" disabled>기존 기록 올리기</button></p>
+<p id="googleStatus" role="status">Google 계정을 연결하면 새 경기 결과를 스프레드시트에도 저장합니다.</p>
+</section>
+</main>
+<script>
+const names = ['Kim', 'Cho', 'Lee'];
+const messages = ['', '최고', '자기커피마시기', '커피쏘기'];
+const resultIcons = ['', '👍', '☕', '☕☕'];
+const storageKey = 'billiards-match-records-v1';
+const byId = id => document.getElementById(id);
+const dateInput = byId('date');
+const statusMessage = byId('status');
+const today = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Seoul'}).format(new Date());
+dateInput.value = today;
+let temporaryRecords;
+let googleConnection;
+let sharedRecords;
+let googleQueue = Promise.resolve();
+const googleStatus = byId('googleStatus');
+const sheetsScope = 'https://www.googleapis.com/auth/spreadsheets';
+const sheetRange = encodeURIComponent("'경기기록'!A2:D");
+
+function reportGoogleError(error) {
+  googleStatus.textContent = error.message;
+}
+
+async function googleRequest(connection, appendRows) {
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${connection.sheetId}/values/${sheetRange}`;
+  const headers = {Authorization:`Bearer ${connection.token}`};
+  const response = appendRows
+    ? await fetch(url + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS', {
+        method:'POST', headers:{...headers, 'Content-Type':'application/json'},
+        body:JSON.stringify({values:appendRows})
+      })
+    : await fetch(url, {headers, cache:'no-store'});
+  if (response.status === 401 && googleConnection === connection) {
+    googleConnection = undefined;
+    byId('googleUpload').disabled = true;
+    byId('googleRefresh').disabled = true;
+  }
+  if (!response.ok) {
+    throw new Error(response.status === 401
+      ? 'Google 인증이 만료되었습니다. Google 계정을 다시 연결한 뒤 진행해 주세요.'
+      : `Google 저장소에 접근할 수 없습니다 (${response.status}). 시트 ID, 편집 권한 및 경기기록 탭을 확인해 주세요.`);
+  }
+  return response.json();
+}
+
+function latestSheetRecords({values = []}) {
+  const records = {};
+  for (const [date, ...cells] of values) {
+    const ranks = cells.map(Number);
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+        || ranks.length !== names.length || ![1, 2, 3].every(rank => ranks.includes(rank))) continue;
+    records[date] = Object.fromEntries(names.map((name, index) => [name, ranks[index]]));
+  }
+  return records;
+}
+
+function showSharedRecords(records, date = byId('resultDate').textContent) {
+  sharedRecords = records;
+  render(records, records[date] ? date : undefined);
+}
+
+function queueGoogle(action) {
+  const connection = googleConnection;
+  if (!connection) return Promise.reject(new Error('Google 계정을 연결해 주세요.'));
+  const operation = googleQueue.then(() => {
+    if (connection !== googleConnection) throw new Error('Google 계정을 다시 연결해 주세요.');
+    return action(connection);
+  });
+  googleQueue = operation.catch(reportGoogleError);
+  return operation;
+}
+
+function uploadRecords(records, {date, onlyMissing = false} = {}) {
+  return queueGoogle(async connection => {
+    googleStatus.textContent = 'Google 스프레드시트에 저장 중입니다.';
+    let current = latestSheetRecords(await googleRequest(connection));
+    const changes = chronologicalDates(records)
+      .filter(day => !current[day] || (!onlyMissing && names.some(name => current[day][name] !== records[day][name])))
+      .map(day => [day, ...names.map(name => records[day][name])]);
+    if (changes.length) {
+      await googleRequest(connection, changes);
+      try {
+        current = latestSheetRecords(await googleRequest(connection));
+      } catch {
+        throw new Error('Google 시트에 저장했습니다. 최신 기록을 다시 읽지 못했습니다. 공유 기록을 새로고침해 주세요.');
+      }
+    }
+    if (connection !== googleConnection) throw new Error('연결이 변경되었습니다. 공유 기록을 새로고침해 주세요.');
+    showSharedRecords(current, date);
+    googleStatus.textContent = changes.length ? `Google 스프레드시트에 ${changes.length}건 저장했습니다.` : '공유 시트에 새로 추가할 기록이 없습니다.';
+  });
+}
+
+byId('googleConnect').addEventListener('click', () => {
+  const clientId = byId('googleClient').value.trim();
+  const sheetId = byId('googleSheet').value.trim();
+  if (!/^[-a-z0-9.]+\.apps\.googleusercontent\.com$/i.test(clientId) || !/^[-_a-z0-9]+$/i.test(sheetId)) {
+    googleStatus.textContent = '설정에서 OAuth 웹 클라이언트 ID와 스프레드시트 ID를 입력해 주세요.';
+    byId('googleSettings').open = true;
+    return;
+  }
+  if (!window.google?.accounts?.oauth2) {
+    googleStatus.textContent = 'Google 연결 기능을 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.';
+    return;
+  }
+  const oauth = window.google.accounts.oauth2;
+  try {
+    oauth.initTokenClient({
+      client_id:clientId,
+      scope:sheetsScope,
+      error_callback:() => reportGoogleError(new Error('Google 계정 연결 창을 열거나 완료하지 못했습니다.')),
+      callback:async token => {
+        try {
+          if (token.error || !token.access_token || !oauth.hasGrantedAllScopes(token, sheetsScope)) {
+            throw new Error('Google 스프레드시트 권한을 승인해야 연결할 수 있습니다.');
+          }
+          const connection = {sheetId, token:token.access_token};
+          const records = latestSheetRecords(await googleRequest(connection));
+          googleConnection = connection;
+          showSharedRecords(records);
+          loadDate(dateInput.value);
+          byId('googleUpload').disabled = false;
+          byId('googleRefresh').disabled = false;
+          googleStatus.textContent = 'Google 스프레드시트에 연결했습니다.';
+          try { localStorage.setItem(storageKey + '-google', JSON.stringify({clientId,sheetId})); } catch {}
+        } catch (error) { reportGoogleError(error); }
+      }
+    }).requestAccessToken();
+  } catch (error) { reportGoogleError(error); }
+});
+
+byId('googleUpload').addEventListener('click', () => {
+  try { uploadRecords(readRecords(), {onlyMissing:true}).catch(() => {}); } catch {
+    googleStatus.textContent = '현재 브라우저의 기록을 읽을 수 없습니다.';
+  }
+});
+
+byId('googleRefresh').addEventListener('click', () => {
+  queueGoogle(async connection => {
+    const records = latestSheetRecords(await googleRequest(connection));
+    if (connection !== googleConnection) return;
+    showSharedRecords(records);
+    googleStatus.textContent = '공유 기록을 최신 상태로 불러왔습니다.';
+  }).catch(() => {});
+});
+
+try {
+  const settings = JSON.parse(localStorage.getItem(storageKey + '-google') ?? '{}');
+  byId('googleClient').value = settings.clientId ?? '';
+  byId('googleSheet').value = settings.sheetId ?? '';
+} catch {}
+
+function readRecords() {
+  if (temporaryRecords) return temporaryRecords;
+  const records = JSON.parse(localStorage.getItem(storageKey) ?? '{}');
+  for (const ranks of Object.values(records)) {
+    ranks.Kim ??= ranks.Kin;
+    delete ranks.Kin;
+  }
+  return records;
+}
+
+function chronologicalDates(records) {
+  return Object.keys(records).sort();
+}
+
+function streak(records, dates, date, name) {
+  const rank = records[date][name];
+  const index = dates.indexOf(date);
+  let length = 1;
+  for (let i = index - 1; i >= 0; i--) {
+    const previousRank = records[dates[i]][name];
+    if (rank !== 2 && previousRank === 2) continue;
+    if (previousRank !== rank) break;
+    length++;
+  }
+  return length;
+}
+
+function adjustment(rank, length) {
+  if (length < 3) return '';
+  if (rank === 1) return '1개 올리기';
+  if (rank === 3) return '1개 내리기';
+  return '';
+}
+
+byId('fields').innerHTML = names.map(name => `
+  <label>${name}<select id="${name}" required>
+    <option value="">순위</option><option value="1">1</option>
+    <option value="2">2</option><option value="3">3</option>
+  </select></label>`).join('');
+
+function showNextMatch(records, dates, date, results) {
+  const panel = byId('nextMatch');
+  panel.hidden = true;
+  panel.replaceChildren();
+  if (!date || results.some(({change}) => change)) return;
+
+  const playedDates = dates.slice(0, dates.indexOf(date) + 1);
+  const heading = document.createElement('h3');
+  heading.textContent = '다음 시합 안내';
+  const guide = document.createElement('p');
+  guide.textContent = '이번 시합의 조정 대상자는 없습니다. 다음 시합도 현재 기준으로 진행하세요.';
+  const caption = document.createElement('p');
+  caption.textContent = '누적 승률 = 1등 횟수 ÷ 전체 시합 횟수';
+  const rates = document.createElement('ul');
+  for (const name of names) {
+    const wins = playedDates.filter(day => records[day][name] === 1).length;
+    const percentage = (100 * wins / playedDates.length).toFixed(1);
+    const item = document.createElement('li');
+    item.textContent = `${name} · ${percentage}% (${playedDates.length}경기 중 ${wins}회 1등)`;
+    rates.append(item);
+  }
+  panel.append(heading, guide, caption, rates);
+  panel.hidden = false;
+}
+
+function showResult(records, dates, date) {
+  byId('resultDate').textContent = date ?? '';
+  const notice = byId('resultNotice');
+  notice.hidden = !sharedRecords && !temporaryRecords;
+  notice.textContent = sharedRecords
+    ? (googleConnection ? '공유 Google 시트 기준' : '마지막으로 불러온 공유 기록 · Google 계정을 다시 연결해 주세요.')
+    : temporaryRecords
+    ? '이 브라우저에 기록을 저장할 수 없습니다. Google 저장 여부는 아래 Google Drive 영역에서 확인하세요.'
+    : '';
+  const result = byId('result');
+  if (!date) {
+    result.textContent = '저장된 시합 결과가 없습니다.';
+    showNextMatch(records, dates, date, []);
+    return;
+  }
+  const ranks = records[date];
+  const results = [...names].sort((a, b) => ranks[a] - ranks[b]).map(name => {
+    const rank = ranks[name];
+    const length = streak(records, dates, date, name);
+    return {name, rank, length, change: adjustment(rank, length)};
+  });
+  result.innerHTML = '<div class="grid">' + results.map(({name, rank, length, change}) =>
+      `<div class="card"><strong>${name}</strong>
+        <span class="rank">${rank}등</span><span>${messages[rank]} <span class="result-icon" aria-hidden="true">${resultIcons[rank]}</span></span>
+        <small>${length}경기 연속 ${rank}등</small>
+        <span class="adjust">${change}</span></div>`
+    ).join('') + '</div>';
+  showNextMatch(records, dates, date, results);
+}
+
+function render(records, selectedDate) {
+  const dates = chronologicalDates(records);
+  showResult(records, dates, selectedDate ?? dates.at(-1));
+  byId('count').textContent = `${dates.length}건`;
+  const history = byId('history');
+  if (!dates.length) {
+    history.textContent = '첫 시합 결과를 입력해 주세요.';
+    return;
+  }
+  history.innerHTML = `<table><thead><tr><th>날짜</th>
+    ${names.map(name => `<th>${name}</th>`).join('')}<th>결과 보기</th>
+    </tr></thead><tbody></tbody></table>`;
+  const body = history.querySelector('tbody');
+  for (const date of [...dates].reverse()) {
+    const row = body.insertRow();
+    row.insertCell().textContent = date;
+    for (const name of names) {
+      const rank = records[date][name];
+      const change = adjustment(rank, streak(records, dates, date, name));
+      row.insertCell().textContent = change ? `${rank}등 · ${change}` : `${rank}등`;
+    }
+    const button = document.createElement('button');
+    button.className = 'edit';
+    button.textContent = '보기';
+    button.setAttribute('aria-label', `${date} 결과 보기 및 수정`);
+    button.addEventListener('click', () => {
+      dateInput.value = date;
+      loadDate(date);
+      byId('resultDate').scrollIntoView({block:'nearest'});
+    });
+    row.insertCell().append(button);
+  }
+}
+
+function loadDate(date) {
+  try {
+    const records = sharedRecords ?? readRecords();
+    const ranks = records[date];
+    for (const name of names) byId(name).value = ranks?.[name] ?? '';
+    byId('save').textContent = ranks ? '수정 저장' : '결과 저장';
+    statusMessage.textContent = '';
+    if (ranks) showResult(records, chronologicalDates(records), date);
+  } catch {
+    statusMessage.textContent = '이 브라우저에서 기록을 불러올 수 없습니다.';
+  }
+}
+
+dateInput.addEventListener('change', () => loadDate(dateInput.value));
+byId('resetRanks').addEventListener('click', () => {
+  if (!dateInput.value) {
+    statusMessage.textContent = '먼저 시합 날짜를 선택해 주세요.';
+    dateInput.focus();
+    return;
+  }
+  for (const name of names) byId(name).value = '';
+  statusMessage.textContent = '입력칸을 비웠습니다. 새 순위를 선택하고 저장하면 이 날짜의 기록이 수정됩니다.';
+  byId(names[0]).focus();
+});
+byId('entry').addEventListener('submit', async event => {
+  event.preventDefault();
+  const date = dateInput.value;
+  const ranks = Object.fromEntries(names.map(name => [name, Number(byId(name).value)]));
+  const values = Object.values(ranks);
+  if (!date || ![1, 2, 3].every(rank => values.includes(rank))) {
+    statusMessage.textContent = '세 사람의 순위를 1, 2, 3으로 한 번씩 선택해 주세요.';
+    return;
+  }
+  if (sharedRecords) {
+    if (!googleConnection) {
+      statusMessage.textContent = '공유 시트에 저장하려면 Google 계정을 다시 연결해 주세요.';
+      return;
+    }
+    const save = byId('save');
+    if (save.disabled) return;
+    save.disabled = true;
+    statusMessage.textContent = '공유 시트에 저장 중입니다.';
+    try {
+      await uploadRecords({[date]: ranks}, {date});
+      if (dateInput.value === date) save.textContent = '수정 저장';
+      statusMessage.textContent = '공유 시트에 반영했습니다.';
+      byId('matchResult').focus({preventScroll:true});
+      byId('matchResult').scrollIntoView({block:'start'});
+    } catch (error) {
+      statusMessage.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+    return;
+  }
+  let records;
+  let saved = false;
+  try {
+    records = readRecords();
+    records[date] = ranks;
+    localStorage.setItem(storageKey, JSON.stringify(records));
+    temporaryRecords = undefined;
+    saved = true;
+  } catch {
+    temporaryRecords = records ?? {[date]: ranks};
+    records = temporaryRecords;
+  }
+  render(records, date);
+  byId('save').textContent = saved ? '수정 저장' : '결과 저장';
+  statusMessage.textContent = saved ? '저장했습니다.' : '임시 결과를 표시했습니다.';
+  const resultPanel = byId('matchResult');
+  resultPanel.focus({preventScroll:true});
+  resultPanel.scrollIntoView({block:'start'});
+});
+
+try {
+  render(readRecords());
+  loadDate(today);
+} catch {
+  statusMessage.textContent = '이 브라우저에서 기록을 불러올 수 없습니다.';
+}
+</script>
+</body>
+</html>
