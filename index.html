@@ -340,24 +340,32 @@ function showNextMatch(records, dates, date, results) {
   const panel = byId('nextMatch');
   panel.hidden = true;
   panel.replaceChildren();
-  if (!date || results.some(({change}) => change)) return;
+  if (!date) return;
 
   const playedDates = dates.slice(0, dates.indexOf(date) + 1);
   const heading = document.createElement('h3');
   heading.textContent = '다음 시합 안내';
-  const guide = document.createElement('p');
-  guide.textContent = '이번 시합의 조정 대상자는 없습니다. 다음 시합도 현재 기준으로 진행하세요.';
+  if (results.some(({change}) => change)) {
+    heading.textContent = '누적 순위 통계';
+    panel.append(heading);
+  } else {
+    const guide = document.createElement('p');
+    guide.textContent = '이번 시합의 조정 대상자는 없습니다. 다음 시합도 현재 기준으로 진행하세요.';
+    panel.append(heading, guide);
+  }
   const caption = document.createElement('p');
-  caption.textContent = '누적 승률 = 1등 횟수 ÷ 전체 시합 횟수';
+  caption.textContent = '누적 승률 = 1등 횟수 ÷ 전체 시합 횟수 · 3등 비율 = 3등 횟수 ÷ 전체 시합 횟수';
   const rates = document.createElement('ul');
   for (const name of names) {
     const wins = playedDates.filter(day => records[day][name] === 1).length;
-    const percentage = (100 * wins / playedDates.length).toFixed(1);
+    const thirds = playedDates.filter(day => records[day][name] === 3).length;
+    const winRate = (100 * wins / playedDates.length).toFixed(1);
+    const thirdRate = (100 * thirds / playedDates.length).toFixed(1);
     const item = document.createElement('li');
-    item.textContent = `${name} · ${percentage}% (${playedDates.length}경기 중 ${wins}회 1등)`;
+    item.textContent = `${name} · 승률 ${winRate}% (${playedDates.length}경기 중 1등 ${wins}회) · 3등 ${thirds}회 (${thirdRate}%)`;
     rates.append(item);
   }
-  panel.append(heading, guide, caption, rates);
+  panel.append(caption, rates);
   panel.hidden = false;
 }
 
